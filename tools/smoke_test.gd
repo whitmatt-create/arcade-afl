@@ -25,6 +25,7 @@ func _process(_delta: float) -> bool:
 	if m.phase == Match.Phase.FULL_TIME:
 		print("FULL TIME after %d frames: %s %s vs %s %s, %d possessions" % [frames,
 			m.teams[0].name, m.teams[0].score_text(), m.teams[1].name, m.teams[1].score_text(), touches])
+		print("stats: ", m.stats)
 		return true
 	if frames > 60 * 60 * 15:
 		push_error("match did not finish")

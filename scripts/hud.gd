@@ -22,6 +22,7 @@ func _draw() -> void:
 
 	_scoreboard(font, vp)
 	_offscreen_arrows(vp)
+	_prompts(font, vp)
 
 	if m.message_timer > 0.0:
 		_center_text(font, m.message, Vector2(vp.x * 0.5, vp.y * 0.3), 44, Color.WHITE)
@@ -55,6 +56,33 @@ func _scoreboard(font: Font, vp: Vector2) -> void:
 	var arrow_a := "-->" if a.attack_sign > 0 else "<--"
 	draw_string(font, Vector2(r.position.x + 12, 64), "%s kicks %s" % [a.name, arrow_a], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.7))
 
+## Button prompts for each human: contests, tackles and the mark's shot clock.
+func _prompts(font: Font, vp: Vector2) -> void:
+	var m := match_node
+	var lines: Array[String] = []
+	for t in m.teams:
+		var p := t.controlled()
+		if p == null:
+			continue
+		var tag := "P%d: " % p.human
+		var near := p.pos.distance_to(m.ball.pos) <= Contest.REACH + 3.0
+		if p.held_timer > 0.0:
+			lines.append(tag + "TACKLED - Triangle to handball!")
+		elif p == m.fk_player:
+			var left := m.shot_clock_left()
+			if left >= 0.0:
+				lines.append(tag + "Kick, handball or step sideways to play on  (%.1f s)" % left)
+			else:
+				lines.append(tag + "Running back to take the kick...")
+		elif p == m.fk_man:
+			lines.append(tag + "On the mark - don't move toward the kicker")
+		elif near and (m.ball.is_ruck_ball() or (m.ball.state == Ball.State.CONTEST and m.contest_ruck)):
+			lines.append(tag + "Hold Triangle, release on contact to TAP")
+		elif near and (m.ball.is_markable() or m.ball.state == Ball.State.CONTEST):
+			lines.append(tag + "Hold X to MARK (+R1 for a SPECCIE) or Triangle to SPOIL - release on contact")
+	for i in lines.size():
+		_center_text(font, lines[i], Vector2(vp.x * 0.5, vp.y - 24 - i * 24), 17, Color(1, 1, 0.75))
+
 func _offscreen_arrows(vp: Vector2) -> void:
 	var xf := get_viewport().get_canvas_transform()
 	for t in match_node.teams:
@@ -87,11 +115,13 @@ func _title(font: Font, vp: Vector2) -> void:
 	var lines := [
 		"Left stick: run     R1: sprint (3 s, 10 s recharge)     L1: switch to player nearest the ball",
 		"With the ball:  tap X = short kick to nearest teammate in view   hold X = long kick   Triangle = handball",
-		"Keyboard P1: WASD, Shift sprint, Q switch, J kick, K handball   P2: arrows, Num0 sprint, Num3 switch, Num1 kick, Num2 handball",
+		"Without it:  hold Square = bump   hold Circle = tackle   ball in the air: X = mark (+R1 speccie), Triangle = spoil / tap",
+		"Keyboard P1: WASD, Shift, Q switch, J kick/mark, K handball/spoil, L bump, U tackle",
+		"Keyboard P2: arrows, Num0 sprint, Num3 switch, Num1 kick/mark, Num2 handball/spoil, Num4 bump, Num5 tackle",
 		"Options / Esc: pause",
 	]
 	for i in lines.size():
-		_center_text(font, lines[i], Vector2(vp.x * 0.5, vp.y * 0.72 + i * 24), 15, Color(1, 1, 1, 0.85))
+		_center_text(font, lines[i], Vector2(vp.x * 0.5, vp.y * 0.66 + i * 24), 15, Color(1, 1, 1, 0.85))
 
 func _center_text(font: Font, text: String, at: Vector2, size: int, col: Color) -> void:
 	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
