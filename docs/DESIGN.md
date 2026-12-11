@@ -17,11 +17,11 @@ Items marked **Proposal** are defaults filled in where the brief was silent. Eac
 
 ## Field and camera
 
-The ground is an oval at about 75% of a typical AFL field. **Proposal:** 124 m long by 100 m wide (a typical ground is about 165 m by 135 m). All distances in this doc are game metres on that field.
+The ground is an oval at 75% of a typical AFL field's width and about 85% of its length. **Proposal:** 140 m long by 100 m wide (a typical ground is about 165 m by 135 m). All distances in this doc are game metres on that field.
 
 | Feature | Proposal | Note |
 | --- | --- | --- |
-| Playing area | Oval, 124 m x 100 m | 75% of 165 m x 135 m |
+| Playing area | Oval, 140 m x 100 m | About 85% of 165 m long, 75% of 135 m wide; leaves 40 m between the 50 m arcs |
 | 50 m arcs | Drawn at a true 50 m from each goal line | Matches the 50 m shot-clock rule and the forwards' zone |
 | Centre square | 37.5 m square | Real 50 m scaled to 75% |
 | Centre circle | 7.5 m diameter | Real 10 m scaled |
@@ -250,7 +250,7 @@ The first build uses these proposals. Most important first; all are easy to chan
 | # | Question | Proposal used |
 | --- | --- | --- |
 | 1 | How do the 50% / 20% / 70% advantages combine into a probability? | Weighted draw between attempts plus a spill outcome (see Contests) |
-| 2 | Field size, and does "within 50 m" mean true metres? | 124 m x 100 m oval; true-metre 50 m arcs. This leaves only 24 m between the arcs, so the alternative is scaled 37.5 m arcs |
+| 2 | Field size, and does "within 50 m" mean true metres? | 140 m x 100 m oval with true-metre 50 m arcs, 40 m apart (Matt: length extended by 16 m) |
 | 3 | Is 100 ms long enough to register a tap? | 100 ms as given; 150 ms is the fallback if taps turn into kicks |
 | 4 | Does the aimer also need the player to face the goal? | Yes, goal within 90° of facing |
 | 5 | How does sprint recharge after a partial sprint? | Meter refills over 10 s from empty; can only start again when full |
