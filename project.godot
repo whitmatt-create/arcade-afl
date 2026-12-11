@@ -1,0 +1,101 @@
+; Engine configuration file.
+; Edit through Project > Project Settings in the Godot editor where possible.
+
+config_version=5
+
+[application]
+
+config/name="Arcade AFL"
+config/description="Arcade-style Australian Rules football in the spirit of NBA Jam."
+config/icon="res://icon.svg"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[input]
+
+p1_move_left={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":65), Object(InputEventJoypadMotion,"device":0,"axis":0,"axis_value":-1.0)]
+}
+p1_move_right={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":68), Object(InputEventJoypadMotion,"device":0,"axis":0,"axis_value":1.0)]
+}
+p1_move_up={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":87), Object(InputEventJoypadMotion,"device":0,"axis":1,"axis_value":-1.0)]
+}
+p1_move_down={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":83), Object(InputEventJoypadMotion,"device":0,"axis":1,"axis_value":1.0)]
+}
+p1_sprint={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194325), Object(InputEventJoypadButton,"device":0,"button_index":10,"pressed":true)]
+}
+p1_switch={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":81), Object(InputEventJoypadButton,"device":0,"button_index":9,"pressed":true)]
+}
+p1_kick={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":74), Object(InputEventJoypadButton,"device":0,"button_index":0,"pressed":true)]
+}
+p1_handball={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":75), Object(InputEventJoypadButton,"device":0,"button_index":3,"pressed":true)]
+}
+p2_move_left={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194319), Object(InputEventJoypadMotion,"device":1,"axis":0,"axis_value":-1.0)]
+}
+p2_move_right={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194321), Object(InputEventJoypadMotion,"device":1,"axis":0,"axis_value":1.0)]
+}
+p2_move_up={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194320), Object(InputEventJoypadMotion,"device":1,"axis":1,"axis_value":-1.0)]
+}
+p2_move_down={
+"deadzone": 0.25,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194322), Object(InputEventJoypadMotion,"device":1,"axis":1,"axis_value":1.0)]
+}
+p2_sprint={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194438), Object(InputEventJoypadButton,"device":1,"button_index":10,"pressed":true)]
+}
+p2_switch={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194441), Object(InputEventJoypadButton,"device":1,"button_index":9,"pressed":true)]
+}
+p2_kick={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194439), Object(InputEventJoypadButton,"device":1,"button_index":0,"pressed":true)]
+}
+p2_handball={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194440), Object(InputEventJoypadButton,"device":1,"button_index":3,"pressed":true)]
+}
+pause={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194305), Object(InputEventJoypadButton,"device":-1,"button_index":6,"pressed":true)]
+}
+confirm={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194309), Object(InputEventJoypadButton,"device":-1,"button_index":0,"pressed":true)]
+}
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.09, 0.2, 0.11, 1)
+anti_aliasing/quality/msaa_2d=1
