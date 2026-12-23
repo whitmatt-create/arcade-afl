@@ -35,9 +35,41 @@ var restart_team: Team = null
 
 var switch_lockout: Array[float] = [0.0, 0.0]
 var last_ball_pos := Vector2.ZERO
+## Match time in seconds since the scene started (used for contest timing).
+var sim_time := 0.0
+
+# Contest in progress: the ball hangs at the contact point for the timing window.
+var contest_t0 := 0.0
+var contest_ruck := false
+var contest_dir := Vector2.ZERO
+var contest_saved_vel := Vector2.ZERO
+var contest_saved_vz := 0.0
+
+# Mark / free kick procedure.
+enum FkStage { NONE, RUN_BACK, READY }
+var fk_player: Player = null
+var fk_man: Player = null
+var fk_stage: int = FkStage.NONE
+var fk_spot := Vector2.ZERO
+var fk_run_to := Vector2.ZERO
+var fk_origin := Vector2.ZERO
+var fk_timer := 0.0
+var fk_warned := false
+var fk_long := false
+var fk_kick_in := false
+
+## Counters for the smoke test and tuning.
+var stats := {
+	"marks": 0, "speccies": 0, "spoils": 0, "dropped": 0, "taps": 0,
+	"tackles": 0, "bumps": 0, "frees": 0, "penalties": 0, "play_ons": 0,
+}
 
 static func long_kick_power(hold_seconds: float) -> float:
 	return clampf(hold_seconds / Cfg.LONG_KICK_RAMP_SECONDS, 0.0, 1.0)
+
+## Bump/tackle strength from hold time: 10% at a tap, 100% after a full second.
+static func hit_strength(hold_seconds: float) -> float:
+	return lerpf(Cfg.HIT_MIN_STRENGTH, 1.0, clampf(hold_seconds / Cfg.HIT_FULL_SECONDS, 0.0, 1.0))
 
 # ---------------------------------------------------------------- setup
 
@@ -106,6 +138,8 @@ func start_match(humans: int) -> void:
 	for t in teams:
 		t.goals = 0
 		t.behinds = 0
+	for k in stats:
+		stats[k] = 0
 	teams[0].attack_sign = 1.0
 	teams[1].attack_sign = -1.0
 	quarter = 1
@@ -133,6 +167,7 @@ func _process(_delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if paused:
 		return
+	sim_time += delta
 	message_timer = maxf(0.0, message_timer - delta)
 	for i in 2:
 		switch_lockout[i] = maxf(0.0, switch_lockout[i] - delta)
@@ -151,13 +186,16 @@ func _physics_process(delta: float) -> void:
 				_start_next_quarter()
 
 	if phase != Phase.TITLE and phase != Phase.FULL_TIME:
+		_update_timers(delta)
+		if phase == Phase.PLAY:
+			_update_free_kick(delta)
 		for t in teams:
 			if t.human != 0:
 				_human_input(t, delta)
 		for p in players:
-			p.pickup_cooldown = maxf(0.0, p.pickup_cooldown - delta)
 			if p.human == 0:
 				_ai(p, delta)
+		_update_lurches(delta)
 		_separate_players()
 		last_ball_pos = ball.pos
 		ball.physics_step(delta)
@@ -187,9 +225,17 @@ func _human_input(t: Team, delta: float) -> void:
 	if p == null:
 		return
 	var move := Input.get_vector(pre + "move_left", pre + "move_right", pre + "move_up", pre + "move_down")
-	p.drive(move, Input.is_action_pressed(pre + "sprint"), delta)
+	var running_back := p == fk_player and fk_stage == FkStage.RUN_BACK
+	if p == fk_player and fk_stage == FkStage.READY:
+		move = _restrict_mark_move(move)
+	if p == fk_man and fk_stage == FkStage.RUN_BACK:
+		# Walk the human's player onto the mark; they take over once it's set.
+		var to := fk_spot - p.pos
+		move = to.normalized() if to.length() > 0.4 else Vector2.ZERO
+	if not running_back:
+		p.drive(move, Input.is_action_pressed(pre + "sprint"), delta)
 
-	if Input.is_action_just_pressed(pre + "switch") and not p.has_ball:
+	if Input.is_action_just_pressed(pre + "switch") and not p.has_ball and p.lurch_kind == Player.Hit.NONE:
 		var target := _chase_point()
 		var options := _sorted_by_distance(t.players, target)
 		var pick: Player = options[0]
@@ -197,26 +243,96 @@ func _human_input(t: Team, delta: float) -> void:
 		if pick == p and options.size() > 1:
 			pick = options[1]
 		set_control(t, pick)
-
-	if phase != Phase.PLAY or not p.has_ball:
-		p.charging = false
 		return
-	if Input.is_action_just_pressed(pre + "kick"):
-		p.charging = true
-		p.charge_time = 0.0
-	if p.charging:
-		if Input.is_action_pressed(pre + "kick"):
-			p.charge_time += delta
-		else:
+
+	if phase != Phase.PLAY:
+		p.clear_actions()
+		return
+	if p.has_ball:
+		p.hit_charge = Player.Hit.NONE
+		if running_back:
 			p.charging = false
-			if p.charge_time * 1000.0 <= Cfg.SHORT_KICK_TAP_MS:
-				short_kick(p)
-			else:
-				long_kick(p, long_kick_power(p.charge_time))
 			return
+		_human_disposal(p, pre, delta)
+	else:
+		p.charging = false
+		_human_contest_input(p, pre)
+		_human_hit_input(p, pre, delta)
+
+func _human_disposal(p: Player, pre: String, delta: float) -> void:
+	# Held in a tackle: handball only.
+	if p.held_timer <= 0.0:
+		if Input.is_action_just_pressed(pre + "kick"):
+			p.charging = true
+			p.charge_time = 0.0
+		if p.charging:
+			if Input.is_action_pressed(pre + "kick"):
+				p.charge_time += delta
+			else:
+				p.charging = false
+				if p.charge_time * 1000.0 <= Cfg.SHORT_KICK_TAP_MS:
+					short_kick(p)
+				else:
+					long_kick(p, long_kick_power(p.charge_time))
+				return
 	if Input.is_action_just_pressed(pre + "handball"):
 		p.charging = false
 		handball(p)
+
+## X = mark attempt, Triangle = spoil (or tap in a ruck contest). Press and
+## hold as the ball comes, release as it reaches the hands.
+func _human_contest_input(p: Player, pre: String) -> void:
+	if p.is_down():
+		return
+	var ruck := ball.is_ruck_ball() or (ball.state == Ball.State.CONTEST and contest_ruck)
+	var markable := ball.is_markable() or (ball.state == Ball.State.CONTEST and not contest_ruck)
+	var close := p.pos.distance_to(ball.pos) <= Contest.REACH + 3.0
+	if p.attempt == Contest.Attempt.NONE and close:
+		# Holding the button as the ball comes into range counts as pressing it.
+		if markable and Input.is_action_pressed(pre + "kick"):
+			_begin_attempt(p, Contest.Attempt.MARK)
+		elif (markable or ruck) and Input.is_action_pressed(pre + "handball"):
+			_begin_attempt(p, Contest.Attempt.TAP if ruck else Contest.Attempt.SPOIL)
+	if p.attempt != Contest.Attempt.NONE and p.attempt_release < 0.0:
+		var action := pre + ("kick" if p.attempt == Contest.Attempt.MARK else "handball")
+		if p.attempt == Contest.Attempt.MARK:
+			p.attempt_speccie = Input.is_action_pressed(pre + "sprint")
+		if not Input.is_action_pressed(action):
+			p.attempt_release = sim_time
+
+func _begin_attempt(p: Player, kind: int) -> void:
+	p.attempt = kind
+	p.attempt_press = sim_time
+	p.attempt_release = -1.0
+	p.attempt_speccie = false
+
+## Square = bump, Circle = tackle. Hold to build strength, release to lurch.
+func _human_hit_input(p: Player, pre: String, delta: float) -> void:
+	if p.is_stuck() or p.lurch_kind != Player.Hit.NONE or p.attempt != Contest.Attempt.NONE:
+		return
+	if p.hit_charge == Player.Hit.NONE:
+		if Input.is_action_just_pressed(pre + "bump"):
+			p.hit_charge = Player.Hit.BUMP
+			p.hit_time = 0.0
+		elif Input.is_action_just_pressed(pre + "tackle"):
+			p.hit_charge = Player.Hit.TACKLE
+			p.hit_time = 0.0
+		return
+	var action := pre + ("bump" if p.hit_charge == Player.Hit.BUMP else "tackle")
+	if Input.is_action_pressed(action):
+		p.hit_time += delta
+	else:
+		_start_lurch(p, p.hit_charge, p.hit_strength(), _pick_hit_target(p))
+
+## Stops a free kick taker walking forward over their mark.
+func _restrict_mark_move(move: Vector2) -> Vector2:
+	var axis := (fk_spot - fk_run_to).normalized()
+	if axis == Vector2.ZERO:
+		axis = Vector2(fk_player.team.attack_sign, 0)
+	var fwd := move.dot(axis)
+	if fwd > 0.0:
+		move -= axis * fwd
+	return move
 
 func set_control(t: Team, p: Player) -> void:
 	if t.human == 0 or p == null:
@@ -226,8 +342,9 @@ func set_control(t: Team, p: Player) -> void:
 		return
 	if old:
 		old.human = 0
-		old.charging = false
 		old.sprinting = false
+		if old.lurch_kind == Player.Hit.NONE:
+			old.clear_actions()
 	p.human = t.human
 	switch_lockout[t.human - 1] = Cfg.SWITCH_LOCKOUT
 
@@ -285,6 +402,10 @@ func _scatter(from: Vector2, target: Vector2, degrees: float) -> Vector2:
 func _release(p: Player, target: Vector2, flight: float, kind: int, start_z: float) -> void:
 	p.has_ball = false
 	p.charging = false
+	if p.held_timer > 0.0:
+		p.release_hold()   # got the handball away in the tackle: play on
+	if p == fk_player:
+		_end_free_kick()
 	ball.launch(p.pos + p.facing * 0.5, target, flight, p, kind, start_z)
 	_auto_switch(target, p)
 
@@ -306,6 +427,8 @@ func take_possession(p: Player) -> void:
 	for o in players:
 		o.has_ball = false
 		o.charging = false
+		if o.held_timer > 0.0:
+			o.release_hold()
 	ball.hold(p)
 	p.has_ball = true
 	p.carry_distance = 0.0
@@ -333,15 +456,25 @@ func _carrier_bounce() -> void:
 			show_message("FUMBLED THE BOUNCE!", 1.0)
 			_auto_switch(ball.landing_spot)
 
-## Catches from the air (a placeholder until contests and marks land) and
-## automatic ground-ball pickups with a fumble chance by position.
+## Contests for kicks and umpire balls, first-touch catches for everything
+## else, and automatic ground-ball pickups with a fumble chance by position.
 func _ball_touches() -> void:
+	if ball.state == Ball.State.CONTEST:
+		if sim_time >= contest_t0 + Contest.WINDOW:
+			_resolve_contest()
+		return
 	if not ball.is_loose():
 		return
+	if ball.is_markable() or ball.is_ruck_ball():
+		_check_contest_start()
+		return
+	# A contested kick or umpire ball that nobody went for drops to the ground.
+	var no_air_catch := ball.state == Ball.State.AIR and ball.contest_done \
+		and (ball.last_kind == Ball.Kind.KICK or ball.last_kind == Ball.Kind.UMPIRE)
 	var best: Player = null
 	var best_d := INF
 	for p in players:
-		if p.pickup_cooldown > 0.0 or p.frozen:
+		if p.pickup_cooldown > 0.0 or p.is_stuck():
 			continue
 		if p == ball.last_touch and ball.air_time < Cfg.KICKER_IGNORE_SECONDS:
 			continue
@@ -351,8 +484,7 @@ func _ball_touches() -> void:
 		var d := p.pos.distance_to(ball.pos)
 		var ok := false
 		if ball.state == Ball.State.AIR:
-			var falling_enough := ball.last_kind != Ball.Kind.UMPIRE or ball.vz < 0.0
-			ok = ball.z <= Cfg.CATCH_HEIGHT and d <= Cfg.CATCH_RADIUS and falling_enough
+			ok = not no_air_catch and ball.z <= Cfg.CATCH_HEIGHT and d <= Cfg.CATCH_RADIUS
 		else:
 			ok = ball.z <= 1.0 and d <= Cfg.PICKUP_RADIUS
 		if ok and d < best_d:
@@ -410,9 +542,11 @@ func _out_of_bounds(at: Vector2) -> void:
 	ball.pos = spot
 
 func _stoppage(seconds: float, restart: int) -> void:
+	_end_free_kick()
 	for p in players:
 		p.has_ball = false
-		p.charging = false
+		p.release_hold()
+		p.clear_actions()
 	ball.state = Ball.State.DEAD
 	ball.carrier = null
 	pending_restart = restart
@@ -430,13 +564,13 @@ func _do_restart() -> void:
 			ball.launch(restart_spot, restart_target, 1.4, null, Ball.Kind.UMPIRE, 1.8)
 			_auto_switch(restart_target)
 		Restart.KICK_IN:
-			# Simplified kick-in: the nearest defender takes it in the goal square, play on.
+			# The nearest defender kicks in from the goal square under free kick conditions.
 			var gs := restart_team.defend_goal() + Vector2(restart_team.attack_sign * 4.0, 0)
 			var taker: Player = _sorted_by_distance(restart_team.players, gs)[0]
 			taker.pos = gs
 			taker.facing = Vector2(restart_team.attack_sign, 0)
 			ball.pos = gs
-			take_possession(taker)
+			award_free(taker, gs, "KICK IN", true)
 	pending_restart = Restart.NONE
 	for p in players:
 		p.frozen = false
@@ -446,10 +580,14 @@ func _do_restart() -> void:
 	phase = Phase.PLAY
 
 func _centre_bounce() -> void:
+	_end_free_kick()
 	_place_for_centre_bounce()
 	for p in players:
 		p.frozen = true
 		p.has_ball = false
+		p.release_hold()
+		p.clear_actions()
+		p.down_timer = 0.0
 	ball.state = Ball.State.DEAD
 	ball.carrier = null
 	ball.pos = Vector2.ZERO
@@ -458,11 +596,11 @@ func _centre_bounce() -> void:
 	pending_restart = Restart.NONE
 	phase = Phase.BOUNCE
 	phase_timer = Cfg.BOUNCE_HOLD_SECONDS
-	# Humans start on their first midfielder.
+	# Humans start on their ruckman, to contest the bounce.
 	for t in teams:
 		if t.human != 0:
 			for p in t.players:
-				if p.role == Cfg.Role.MIDFIELD:
+				if p.role == Cfg.Role.RUCK:
 					set_control(t, p)
 					break
 
@@ -490,9 +628,11 @@ func _bounce_spot(p: Player) -> Vector2:
 
 func _end_quarter() -> void:
 	ball.state = Ball.State.DEAD
+	_end_free_kick()
 	for p in players:
 		p.has_ball = false
-		p.charging = false
+		p.release_hold()
+		p.clear_actions()
 	if quarter >= Cfg.QUARTERS:
 		phase = Phase.FULL_TIME
 		show_message("FULL TIME", 9999.0)
@@ -508,6 +648,482 @@ func _start_next_quarter() -> void:
 		t.attack_sign = -t.attack_sign   # change ends each quarter
 	_centre_bounce()
 	show_message("QUARTER %d" % quarter, 1.5)
+
+# ---------------------------------------------------------------- timers
+
+func _update_timers(delta: float) -> void:
+	for p in players:
+		p.pickup_cooldown = maxf(0.0, p.pickup_cooldown - delta)
+		p.ai_cooldown = maxf(0.0, p.ai_cooldown - delta)
+		if p.down_timer > 0.0:
+			p.down_timer = maxf(0.0, p.down_timer - delta)
+		if p.held_timer > 0.0:
+			p.held_timer -= delta
+			if p.held_timer <= 0.0:
+				var tackler := p.held_by
+				p.release_hold()
+				if tackler and p.has_ball and phase == Phase.PLAY:
+					stats["frees"] += 1
+					award_free(tackler, p.pos, "HOLDING THE BALL!")
+		# An attempt only lives while a ball is in flight or being contested.
+		if p.attempt != Contest.Attempt.NONE and ball.state != Ball.State.AIR and ball.state != Ball.State.CONTEST:
+			p.attempt = Contest.Attempt.NONE
+			p.attempt_speccie = false
+
+# ---------------------------------------------------------------- bump & tackle
+
+## The opponent a bump or tackle goes at: nearest in front, else nearest close by.
+func _pick_hit_target(p: Player) -> Player:
+	var best: Player = null
+	var best_d := INF
+	for o in p.team.opponent.players:
+		if o.is_down():
+			continue
+		var d := o.pos.distance_to(p.pos)
+		if d > Cfg.HIT_TARGET_RANGE:
+			continue
+		# Prefer players in front; anyone within 1.5 m counts.
+		if not p.can_see(o.pos) and d > 1.5:
+			continue
+		if d < best_d:
+			best_d = d
+			best = o
+	return best
+
+func _start_lurch(p: Player, kind: int, strength: float, target: Player) -> void:
+	p.hit_charge = Player.Hit.NONE
+	p.hit_time = 0.0
+	if phase != Phase.PLAY:
+		return
+	var dir := p.facing
+	if target:
+		dir = (target.pos - p.pos).normalized()
+	var dist := lerpf(Cfg.LURCH_MIN, Cfg.LURCH_MAX, strength)
+	var speed := lerpf(Cfg.LURCH_SPEED_MIN, Cfg.LURCH_SPEED_MAX, strength)
+	p.lurch_kind = kind
+	p.lurch_dir = dir
+	p.lurch_speed = speed
+	p.lurch_time = dist / speed
+	p.lurch_strength = strength
+	p.lurch_target = target
+	p.facing = dir
+	if target and p.pos.distance_to(target.pos) <= Cfg.HIT_CONTACT:
+		_resolve_hit(p)
+
+func _update_lurches(delta: float) -> void:
+	for p in players:
+		if p.lurch_kind == Player.Hit.NONE:
+			continue
+		p.lurch_time -= delta
+		var t := p.lurch_target
+		if t and p.pos.distance_to(t.pos) <= Cfg.HIT_CONTACT:
+			_resolve_hit(p)
+		elif p.lurch_time <= 0.0:
+			p.lurch_kind = Player.Hit.NONE
+			p.lurch_target = null
+			p.vel = Vector2.ZERO
+
+func _knock_down(p: Player) -> void:
+	p.release_hold()
+	p.clear_actions()
+	p.down_timer = Cfg.DOWN_SECONDS
+	p.vel = Vector2.ZERO
+
+func _resolve_hit(p: Player) -> void:
+	var t := p.lurch_target
+	var kind := p.lurch_kind
+	var s := p.lurch_strength
+	var dir := p.lurch_dir
+	p.lurch_kind = Player.Hit.NONE
+	p.lurch_target = null
+	p.vel = Vector2.ZERO
+	if t == null or t.is_down() or phase != Phase.PLAY:
+		return
+	# The player taking a mark or free kick is protected until play on.
+	if t.protected and t == fk_player:
+		_penalty()
+		return
+	if kind == Player.Hit.BUMP:
+		stats["bumps"] += 1
+		var legal := t.has_ball or t.pos.distance_to(ball.pos) <= Cfg.BUMP_LEGAL_RANGE
+		if not legal and randf() < s:
+			stats["frees"] += 1
+			award_free(t, t.pos, "FREE KICK - LATE BUMP")
+			return
+		var falls := randf() < s
+		if falls:
+			_knock_down(t)
+		if t.has_ball and (falls or randf() < s * 0.5):
+			t.has_ball = false
+			t.pickup_cooldown = 0.5
+			ball.spill(t.pos + dir * 0.6, dir.rotated(randf_range(-0.6, 0.6)) * randf_range(4.0, 7.0), t)
+			show_message("BUMPED IT LOOSE!", 1.2)
+			_auto_switch(ball.landing_spot)
+		elif falls:
+			show_message("BUMP!", 0.8)
+		return
+	# Tackle: never knocks the ball loose.
+	stats["tackles"] += 1
+	if t.held_by != null:
+		return
+	if not t.has_ball:
+		stats["frees"] += 1
+		award_free(t, t.pos, "FREE KICK - TACKLED WITHOUT THE BALL")
+		return
+	if randf() < s:
+		_knock_down(t)
+		stats["frees"] += 1
+		award_free(p, t.pos, "FREE KICK - TACKLE!")
+		return
+	# Held: two seconds to get a handball away.
+	t.charging = false
+	t.held_timer = Cfg.TACKLE_HOLD_SECONDS
+	t.held_by = p
+	t.ai_react = randf_range(0.3, 2.5)
+	p.holding = t
+	show_message("TACKLED! HANDBALL IT!", 1.0)
+
+## AI pressure on the ball carrier: run at them, wind up, and hit.
+func _ai_press(p: Player, carrier: Player, delta: float) -> void:
+	var d := p.pos.distance_to(carrier.pos)
+	_ai_move_to(p, carrier.pos + carrier.vel * 0.2, d > 6.0, delta)
+	if p.hit_charge != Player.Hit.NONE:
+		p.hit_time += delta
+		if p.hit_time >= p.ai_charge_goal or d < 1.4:
+			p.ai_cooldown = randf_range(1.2, 2.2)
+			_start_lurch(p, p.hit_charge, p.hit_strength(), carrier)
+	elif p.ai_cooldown <= 0.0 and d <= 2.6:
+		p.hit_charge = Player.Hit.TACKLE if randf() < 0.7 else Player.Hit.BUMP
+		p.hit_time = 0.0
+		p.ai_charge_goal = randf_range(0.15, 0.9)
+
+func _is_presser(p: Player, carrier: Player) -> bool:
+	var d := p.pos.distance_to(carrier.pos)
+	if d > 25.0 or p.is_down():
+		return false
+	var closer := 0
+	for m in p.team.players:
+		if m != p and not m.is_down() and m.pos.distance_to(carrier.pos) < d:
+			closer += 1
+	return closer < 2
+
+# ---------------------------------------------------------------- contests
+
+func _check_contest_start() -> void:
+	var ruck := ball.is_ruck_ball()
+	if ball.z > Cfg.CONTEST_HEIGHT:
+		return
+	if ruck and ball.vz > 0.0:
+		return
+	if not ruck and ball.air_time < Cfg.KICK_UNCATCHABLE_SECONDS:
+		return
+	var reach := Cfg.CONTEST_REACH_RUCK if ruck else Cfg.CONTEST_REACH_MARK
+	var someone := false
+	for p in players:
+		if p.is_stuck():
+			continue
+		if p == ball.last_touch and ball.air_time < Cfg.KICKER_IGNORE_SECONDS:
+			continue
+		if p.pos.distance_to(ball.pos) <= reach:
+			someone = true
+			break
+	if not someone:
+		return
+	# The ball reaches the hands: it hangs here for the timing window.
+	contest_t0 = sim_time
+	contest_ruck = ruck
+	contest_dir = ball.vel.normalized()
+	contest_saved_vel = ball.vel
+	contest_saved_vz = ball.vz
+	ball.state = Ball.State.CONTEST
+	for p in players:
+		if p.human == 0 and not p.is_stuck() and p.pos.distance_to(ball.pos) <= Contest.REACH:
+			_ai_attempt(p, ruck)
+
+func _ai_attempt(p: Player, ruck: bool) -> void:
+	var kind := Contest.Attempt.MARK
+	if ruck:
+		kind = Contest.Attempt.TAP
+		p.facing = Vector2(p.team.attack_sign, 0).rotated(randf_range(-0.9, 0.9))
+	else:
+		var opponents_near := false
+		for o in p.team.opponent.players:
+			if o.pos.distance_to(ball.pos) <= Contest.REACH:
+				opponents_near = true
+		var their_kick := ball.last_touch != null and ball.last_touch.team != p.team
+		if their_kick and opponents_near:
+			var spoil_chance := 0.7 if p.role == Cfg.Role.DEFENDER or p.role == Cfg.Role.RUCK else 0.4
+			if randf() < spoil_chance:
+				kind = Contest.Attempt.SPOIL
+				p.facing = Vector2(p.team.attack_sign, 0).rotated(randf_range(-0.7, 0.7))
+	p.attempt = kind
+	p.attempt_press = sim_time - 0.4
+	if randf() < Cfg.AI_GOOD_TIMING:
+		p.attempt_release = sim_time + randf_range(-0.12, 0.15)
+	else:
+		p.attempt_release = sim_time + (0.35 if randf() < 0.5 else -0.35)
+	p.attempt_speccie = kind == Contest.Attempt.MARK and p.role == Cfg.Role.FORWARD \
+		and _speccie_blocker(p) != null and randf() < 0.35
+
+## An opponent between this player and the ball, nearer the ball.
+func _speccie_blocker(p: Player) -> Player:
+	var my_d := p.pos.distance_to(ball.pos)
+	for o in p.team.opponent.players:
+		if o.is_down() or o.pos.distance_to(ball.pos) >= my_d:
+			continue
+		var on_line := Geometry2D.get_closest_point_to_segment(o.pos, p.pos, ball.pos)
+		if on_line.distance_to(o.pos) <= 2.0:
+			return o
+	return null
+
+func _resolve_contest() -> void:
+	var t0 := contest_t0
+	var point := ball.pos
+	var participants: Array[Player] = []
+	var tried: Array[Player] = []
+	for p in players:
+		if p.is_stuck() or p.pos.distance_to(point) > Contest.REACH:
+			continue
+		participants.append(p)
+		if p.attempt != Contest.Attempt.NONE:
+			tried.append(p)
+
+	# Timing: release within the window of contact. Still holding = too late.
+	var good: Array[Player] = []
+	var speccie := {}
+	for p in tried:
+		var release := p.attempt_release if p.attempt_release >= 0.0 else sim_time + 1.0
+		var is_speccie := p.attempt == Contest.Attempt.MARK and p.attempt_speccie and _speccie_blocker(p) != null
+		if contest_ruck and p.attempt == Contest.Attempt.MARK:
+			continue   # nobody can mark a ruck contest
+		if Contest.timing_ok(release, t0, is_speccie):
+			good.append(p)
+			speccie[p] = is_speccie
+		elif p.human != 0:
+			show_message("TOO EARLY!" if release < t0 else "TOO LATE!", 0.9)
+
+	if good.is_empty():
+		_clear_attempts()
+		if tried.is_empty() and not contest_ruck:
+			# Nobody went for it: the ball carries on to the ground.
+			ball.state = Ball.State.AIR
+			ball.vel = contest_saved_vel
+			ball.vz = contest_saved_vz
+			ball.contest_done = true
+		else:
+			_contest_spill(point, "DROPPED!" if not contest_ruck else "")
+		return
+
+	# Who is at the front: the player the ball reaches first along its flight.
+	var front: Player = null
+	if participants.size() >= 2 and contest_dir != Vector2.ZERO:
+		var best := INF
+		for p in participants:
+			var proj := (p.pos - point).dot(contest_dir)
+			if proj < best:
+				best = proj
+				front = p
+	var weights: Array[float] = []
+	for p in good:
+		var w := 0.0
+		if contest_ruck:
+			w = Contest.tap_weight(p.role)
+		elif p.attempt == Contest.Attempt.MARK:
+			w = Contest.mark_weight(p.role, p == front, speccie[p])
+		else:
+			w = Contest.spoil_weight(p.role, _spoil_position(p, good, point))
+		weights.append(w)
+	var nearest_opp := Contest.REACH
+	for a in participants:
+		for b in participants:
+			if a.team != b.team:
+				nearest_opp = minf(nearest_opp, a.pos.distance_to(b.pos))
+	var idx := Contest.pick(weights, Contest.spill_weight(nearest_opp), randf())
+
+	# Speccie falls happen whatever the result.
+	var fallers: Array[Player] = []
+	for p in good:
+		if speccie[p]:
+			var blocker := _speccie_blocker(p)
+			if blocker and randf() < Cfg.SPECCIE_OPPONENT_FALL:
+				fallers.append(blocker)
+			if randf() < Cfg.SPECCIE_MARKER_FALL:
+				fallers.append(p)
+	var kinds: Array[int] = []
+	for p in good:
+		kinds.append(p.attempt)
+	_clear_attempts()
+
+	if idx < 0:
+		_contest_spill(point, "SPILLED!" if not contest_ruck else "")
+	else:
+		var winner := good[idx]
+		if contest_ruck:
+			stats["taps"] += 1
+			_punch(winner, point, randf_range(Cfg.TAP_MIN, Cfg.TAP_MAX), Ball.Kind.TAP)
+		elif kinds[idx] == Contest.Attempt.MARK:
+			stats["marks"] += 1
+			if speccie[winner]:
+				stats["speccies"] += 1
+			award_free(winner, winner.pos, "SPECCIE!!" if speccie[winner] else "MARK!")
+		else:
+			stats["spoils"] += 1
+			_punch(winner, point, randf_range(Cfg.SPOIL_MIN, Cfg.SPOIL_MAX), Ball.Kind.SPOIL)
+			show_message("SPOILED!", 0.9)
+	# A held mark still stands if the marker tumbles: they get up, then run back.
+	for f in fallers:
+		f.down_timer = Cfg.DOWN_SECONDS
+		f.vel = Vector2.ZERO
+
+func _spoil_position(p: Player, good: Array[Player], point: Vector2) -> int:
+	var mark: Player = null
+	for q in good:
+		if q.team != p.team and q.attempt == Contest.Attempt.MARK:
+			mark = q
+			break
+	if mark == null or contest_dir == Vector2.ZERO:
+		return Contest.SpoilPosition.NO_MARK
+	var mine := (p.pos - point).dot(contest_dir)
+	var theirs := (mark.pos - point).dot(contest_dir)
+	return Contest.SpoilPosition.FRONT_OF_MARK if mine < theirs else Contest.SpoilPosition.BEHIND_MARK
+
+func _clear_attempts() -> void:
+	for p in players:
+		p.attempt = Contest.Attempt.NONE
+		p.attempt_speccie = false
+
+func _contest_spill(point: Vector2, text: String) -> void:
+	stats["dropped"] += 1
+	var dir := Vector2.from_angle(randf() * TAU)
+	ball.spill(point, dir * randf_range(3.5, 7.0), ball.last_touch)
+	ball.z = minf(ball.z, 2.0)
+	if text != "":
+		show_message(text, 0.9)
+	_auto_switch(ball.landing_spot)
+
+## Spoils and taps: the ball is punched in the facing direction, then it's loose.
+func _punch(p: Player, point: Vector2, dist: float, kind: int) -> void:
+	var target := point + p.facing * dist
+	ball.launch(point, target, 0.5 + dist * 0.02, p, kind, minf(ball.z, 2.5))
+	ball.contest_done = true
+	_auto_switch(target)
+
+# ---------------------------------------------------------------- marks & free kicks
+
+## Every mark and free kick runs the same procedure: run back 10 m, the
+## nearest opponent stands the mark, then a shot clock until play on.
+func award_free(p: Player, spot: Vector2, text: String, kick_in := false) -> void:
+	_end_free_kick()
+	for o in players:
+		o.has_ball = false
+		o.release_hold()
+		if o.lurch_kind != Player.Hit.NONE or o.hit_charge != Player.Hit.NONE:
+			o.clear_actions()
+	_clear_attempts()
+	spot = _clamp_to_field(spot)
+	p.down_timer = 0.0
+	p.clear_actions()
+	ball.hold(p)
+	p.has_ball = true
+	p.carry_distance = 0.0
+	p.ai_hold_time = 0.0
+	p.protected = true
+	fk_player = p
+	fk_spot = spot
+	fk_kick_in = kick_in
+	var goal := p.team.attack_goal()
+	var back := (spot - goal).normalized()
+	fk_run_to = spot if kick_in else _clamp_to_field(spot + back * Cfg.RUN_BACK)
+	fk_stage = FkStage.RUN_BACK
+	fk_timer = 0.0
+	fk_warned = false
+	fk_long = spot.distance_to(goal) <= Cfg.ARC_RADIUS
+	fk_man = null
+	if not kick_in:
+		var best := INF
+		for o in p.team.opponent.players:
+			var d := o.pos.distance_to(spot)
+			if not o.is_down() and d < best:
+				best = d
+				fk_man = o
+	if p.team.human != 0:
+		set_control(p.team, p)
+	var opp := p.team.opponent
+	if opp.human != 0 and fk_man:
+		set_control(opp, fk_man)
+	show_message(text, 1.6)
+
+func _end_free_kick() -> void:
+	if fk_player:
+		fk_player.protected = false
+	fk_player = null
+	fk_man = null
+	fk_stage = FkStage.NONE
+
+func _play_on(text: String) -> void:
+	stats["play_ons"] += 1
+	if text != "":
+		show_message(text, 1.0)
+	_end_free_kick()
+
+## 15 m penalty: the free kick moves 15 m closer to goal and starts again.
+func _penalty() -> void:
+	if fk_player == null:
+		return
+	stats["penalties"] += 1
+	var p := fk_player
+	var goal := p.team.attack_goal()
+	var d := maxf(fk_spot.distance_to(goal) - Cfg.PENALTY_DISTANCE, 4.0)
+	var spot := goal + (fk_spot - goal).normalized() * d
+	award_free(p, spot, "15 METRE PENALTY!", fk_kick_in)
+
+func _update_free_kick(delta: float) -> void:
+	if fk_player == null:
+		return
+	var p := fk_player
+	if not p.has_ball:
+		_end_free_kick()
+		return
+	if fk_stage == FkStage.RUN_BACK:
+		var to := fk_run_to - p.pos
+		if to.length() < 0.4:
+			fk_stage = FkStage.READY
+			fk_timer = 0.0
+			p.vel = Vector2.ZERO
+			fk_origin = p.pos
+			var face := fk_spot - fk_run_to
+			p.facing = face.normalized() if face.length() > 0.1 else Vector2(p.team.attack_sign, 0)
+			p.ai_hold_time = 0.0
+		else:
+			p.drive(to.normalized() * clampf(to.length() / 2.0, 0.4, 1.0), false, delta)
+	elif fk_stage == FkStage.READY:
+		fk_timer += delta
+		var warn := Cfg.SHOT_CLOCK_WARN_50 if fk_long else Cfg.SHOT_CLOCK_WARN
+		var call := Cfg.SHOT_CLOCK_PLAY_ON_50 if fk_long else Cfg.SHOT_CLOCK_PLAY_ON
+		if fk_timer >= warn and not fk_warned:
+			fk_warned = true
+			show_message("MOVE IT ON!", 1.2)
+		if fk_timer >= call:
+			_play_on("PLAY ON!")
+			return
+		# Moving sideways off the line calls play on.
+		var axis := (fk_spot - fk_run_to).normalized()
+		var off := p.pos - fk_origin
+		var lateral := (off - axis * off.dot(axis)).length() if axis != Vector2.ZERO else off.length()
+		if lateral > Cfg.PLAY_ON_SIDEWAYS:
+			_play_on("PLAY ON")
+			return
+	# A human on the mark must not move toward the kicker.
+	if fk_man and fk_man.human != 0 and fk_stage == FkStage.READY:
+		if fk_man.pos.distance_to(p.pos) < fk_spot.distance_to(p.pos) - 1.5:
+			_penalty()
+
+## Seconds left before play on is called, for the HUD.
+func shot_clock_left() -> float:
+	if fk_stage != FkStage.READY:
+		return -1.0
+	var call := Cfg.SHOT_CLOCK_PLAY_ON_50 if fk_long else Cfg.SHOT_CLOCK_PLAY_ON
+	return maxf(0.0, call - fk_timer)
 
 # ---------------------------------------------------------------- AI
 
@@ -545,12 +1161,27 @@ func _is_chaser(p: Player, spot: Vector2) -> bool:
 	return closer < 2
 
 func _ai(p: Player, delta: float) -> void:
-	if p.frozen:
+	if p.frozen or p.is_stuck() or p.lurch_kind != Player.Hit.NONE:
 		p.drive(Vector2.ZERO, false, delta)
+		return
+	if p == fk_player:
+		# The run-back is driven by the free kick procedure.
+		if fk_stage == FkStage.READY:
+			_carrier_ai(p, delta, true)
+		return
+	if p == fk_man and fk_player:
+		_ai_move_to(p, fk_spot, true, delta)
+		p.facing = (fk_player.pos - p.pos).normalized()
 		return
 	if p.has_ball and phase == Phase.PLAY:
 		_carrier_ai(p, delta)
 		return
+	var carrier := ball.carrier if ball.state == Ball.State.HELD else null
+	if carrier and carrier.team != p.team and phase == Phase.PLAY and not carrier.protected \
+			and carrier.held_by == null and _is_presser(p, carrier):
+		_ai_press(p, carrier, delta)
+		return
+	p.hit_charge = Player.Hit.NONE
 	var target: Vector2
 	var urgent := false
 	var loose := ball.is_loose() or (phase == Phase.STOPPAGE and pending_restart == Restart.THROW_IN)
@@ -626,8 +1257,20 @@ func _clamp_to_field(w: Vector2) -> Vector2:
 	return w / r if r > 1.0 else w
 
 ## A CPU ball carrier: run at goal, shoot when in range, otherwise look for a lead.
-func _carrier_ai(p: Player, delta: float) -> void:
+func _carrier_ai(p: Player, delta: float, from_mark := false) -> void:
 	p.ai_hold_time += delta
+	# Held in a tackle: try to get a handball away before time runs out.
+	if p.held_timer > 0.0:
+		p.ai_react -= delta
+		if p.ai_react <= 0.0:
+			var mate := _sorted_by_distance(p.team.players, p.pos)[1]
+			p.facing = (mate.pos - p.pos).normalized()
+			handball(p)
+		return
+	# Taking a kick from a mark: line up, then dispose of it or play on.
+	if from_mark:
+		if p.ai_hold_time < 0.8:
+			return
 	var goal := p.team.attack_goal()
 	var to_goal := goal - p.pos
 	var dist_goal := to_goal.length()
@@ -657,6 +1300,11 @@ func _carrier_ai(p: Player, delta: float) -> void:
 				long_kick(p, power)
 			return
 
+	if from_mark:
+		if p.ai_hold_time > 2.5:
+			# Nothing on: play on by stepping off the line.
+			p.drive(p.facing.orthogonal(), false, delta)
+		return
 	var run_to := goal + Vector2(-p.team.attack_sign * 15.0, -p.pos.y * 0.3)
 	var dir := (run_to - p.pos).normalized()
 	p.drive(dir, nearest_opp < 6.0, delta)
