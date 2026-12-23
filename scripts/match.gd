@@ -57,6 +57,12 @@ var fk_timer := 0.0
 var fk_warned := false
 var fk_long := false
 var fk_kick_in := false
+## The man has reached the mark; until then he is walked onto it.
+var fk_man_set := false
+## A human on the mark has let go of the stick (or turned it away from the
+## kicker) since taking over, so moving forward is now their own choice.
+var fk_man_armed := false
+var ai_reverse := false
 
 ## Counters for the smoke test and tuning.
 var stats := {
@@ -192,7 +198,11 @@ func _physics_process(delta: float) -> void:
 		for t in teams:
 			if t.human != 0:
 				_human_input(t, delta)
-		for p in players:
+		# Whoever acts second sees fresher positions, so take turns: the teams
+		# swap order every tick to keep it fair.
+		ai_reverse = not ai_reverse
+		for i in players.size():
+			var p := players[players.size() - 1 - i] if ai_reverse else players[i]
 			if p.human == 0:
 				_ai(p, delta)
 		_update_lurches(delta)
@@ -227,11 +237,9 @@ func _human_input(t: Team, delta: float) -> void:
 	var move := Input.get_vector(pre + "move_left", pre + "move_right", pre + "move_up", pre + "move_down")
 	var running_back := p == fk_player and fk_stage == FkStage.RUN_BACK
 	if p == fk_player and fk_stage == FkStage.READY:
-		move = _restrict_mark_move(move)
-	if p == fk_man and fk_stage == FkStage.RUN_BACK:
-		# Walk the human's player onto the mark; they take over once it's set.
-		var to := fk_spot - p.pos
-		move = to.normalized() if to.length() > 0.4 else Vector2.ZERO
+		move = _mark_aim_or_move(p, move)
+	if p == fk_man:
+		move = _man_on_mark_move(p, move)
 	if not running_back:
 		p.drive(move, Input.is_action_pressed(pre + "sprint"), delta)
 
@@ -324,14 +332,39 @@ func _human_hit_input(p: Player, pre: String, delta: float) -> void:
 	else:
 		_start_lurch(p, p.hit_charge, p.hit_strength(), _pick_hit_target(p))
 
-## Stops a free kick taker walking forward over their mark.
-func _restrict_mark_move(move: Vector2) -> Vector2:
+## The direction from the free kick taker over the mark, towards goal.
+func _mark_axis() -> Vector2:
 	var axis := (fk_spot - fk_run_to).normalized()
-	if axis == Vector2.ZERO:
-		axis = Vector2(fk_player.team.attack_sign, 0)
+	return axis if axis != Vector2.ZERO else Vector2(fk_player.team.attack_sign, 0)
+
+## On the mark, pushing the stick broadly forward turns the kicker to aim
+## without moving. Pushing it out to the side steps off the line to play on.
+## They can never walk forward over the mark.
+func _mark_aim_or_move(p: Player, move: Vector2) -> Vector2:
+	if move.length() <= 0.15:
+		return Vector2.ZERO
+	var axis := _mark_axis()
+	if absf(rad_to_deg(axis.angle_to(move))) <= Cfg.MARK_AIM_DEGREES:
+		p.facing = move.normalized()
+		return Vector2.ZERO
 	var fwd := move.dot(axis)
 	if fwd > 0.0:
 		move -= axis * fwd
+	return move
+
+## Walks a human's player onto the mark, then hands over. A stick still held
+## toward the kicker from the chase is ignored until it is released once, so
+## a 15 m penalty is only given for a deliberate step forward.
+func _man_on_mark_move(p: Player, move: Vector2) -> Vector2:
+	if not fk_man_set:
+		var to := fk_spot - p.pos
+		return to.normalized() if to.length() > 0.4 else Vector2.ZERO
+	if fk_man_armed:
+		return move
+	var toward := (fk_player.pos - p.pos).normalized()
+	if move.dot(toward) > 0.15:
+		return Vector2.ZERO
+	fk_man_armed = fk_stage == FkStage.READY
 	return move
 
 func set_control(t: Team, p: Player) -> void:
@@ -775,11 +808,11 @@ func _resolve_hit(p: Player) -> void:
 		stats["frees"] += 1
 		award_free(p, t.pos, "FREE KICK - TACKLE!")
 		return
-	# Held: two seconds to get a handball away.
+	# Held: a moment to get a handball away.
 	t.charging = false
 	t.held_timer = Cfg.TACKLE_HOLD_SECONDS
 	t.held_by = p
-	t.ai_react = randf_range(0.3, 2.5)
+	t.ai_react = randf_range(Cfg.AI_HANDBALL_REACT_MIN, Cfg.AI_HANDBALL_REACT_MAX)
 	p.holding = t
 	show_message("TACKLED! HANDBALL IT!", 1.0)
 
@@ -1010,8 +1043,8 @@ func _punch(p: Player, point: Vector2, dist: float, kind: int) -> void:
 
 # ---------------------------------------------------------------- marks & free kicks
 
-## Every mark and free kick runs the same procedure: run back 10 m, the
-## nearest opponent stands the mark, then a shot clock until play on.
+## Every mark and free kick runs the same procedure: run back (10 m for a set
+## shot within 50 m of goal, a quick 3 m elsewhere), the nearest opponent stands the mark, then a shot clock until play on.
 func award_free(p: Player, spot: Vector2, text: String, kick_in := false) -> void:
 	_end_free_kick()
 	for o in players:
@@ -1033,12 +1066,15 @@ func award_free(p: Player, spot: Vector2, text: String, kick_in := false) -> voi
 	fk_kick_in = kick_in
 	var goal := p.team.attack_goal()
 	var back := (spot - goal).normalized()
-	fk_run_to = spot if kick_in else _clamp_to_field(spot + back * Cfg.RUN_BACK)
+	fk_long = spot.distance_to(goal) <= Cfg.ARC_RADIUS
+	var run_back := Cfg.RUN_BACK if fk_long else Cfg.RUN_BACK_QUICK
+	fk_run_to = spot if kick_in else _clamp_to_field(spot + back * run_back)
 	fk_stage = FkStage.RUN_BACK
 	fk_timer = 0.0
 	fk_warned = false
-	fk_long = spot.distance_to(goal) <= Cfg.ARC_RADIUS
 	fk_man = null
+	fk_man_set = false
+	fk_man_armed = false
 	if not kick_in:
 		var best := INF
 		for o in p.team.opponent.players:
@@ -1095,7 +1131,7 @@ func _update_free_kick(delta: float) -> void:
 			p.facing = face.normalized() if face.length() > 0.1 else Vector2(p.team.attack_sign, 0)
 			p.ai_hold_time = 0.0
 		else:
-			p.drive(to.normalized() * clampf(to.length() / 2.0, 0.4, 1.0), false, delta)
+			p.drive(to.normalized() * clampf(to.length(), 0.6, 1.0), false, delta)
 	elif fk_stage == FkStage.READY:
 		fk_timer += delta
 		var warn := Cfg.SHOT_CLOCK_WARN_50 if fk_long else Cfg.SHOT_CLOCK_WARN
@@ -1113,8 +1149,10 @@ func _update_free_kick(delta: float) -> void:
 		if lateral > Cfg.PLAY_ON_SIDEWAYS:
 			_play_on("PLAY ON")
 			return
+	if fk_man and not fk_man_set and fk_man.pos.distance_to(fk_spot) <= 0.5:
+		fk_man_set = true
 	# A human on the mark must not move toward the kicker.
-	if fk_man and fk_man.human != 0 and fk_stage == FkStage.READY:
+	if fk_man and fk_man.human != 0 and fk_man_armed and fk_stage == FkStage.READY:
 		if fk_man.pos.distance_to(p.pos) < fk_spot.distance_to(p.pos) - 1.5:
 			_penalty()
 
@@ -1161,6 +1199,10 @@ func _is_chaser(p: Player, spot: Vector2) -> bool:
 	return closer < 2
 
 func _ai(p: Player, delta: float) -> void:
+	# Held in a tackle: can't run, but can still get a handball away.
+	if p.held_timer > 0.0 and p.has_ball and phase == Phase.PLAY:
+		_carrier_ai(p, delta)
+		return
 	if p.frozen or p.is_stuck() or p.lurch_kind != Player.Hit.NONE:
 		p.drive(Vector2.ZERO, false, delta)
 		return
@@ -1269,7 +1311,7 @@ func _carrier_ai(p: Player, delta: float, from_mark := false) -> void:
 		return
 	# Taking a kick from a mark: line up, then dispose of it or play on.
 	if from_mark:
-		if p.ai_hold_time < 0.8:
+		if p.ai_hold_time < (Cfg.AI_SET_SHOT_DELAY if fk_long else Cfg.AI_QUICK_KICK_DELAY):
 			return
 	var goal := p.team.attack_goal()
 	var to_goal := goal - p.pos
@@ -1278,7 +1320,7 @@ func _carrier_ai(p: Player, delta: float, from_mark := false) -> void:
 	for o in p.team.opponent.players:
 		nearest_opp = minf(nearest_opp, o.pos.distance_to(p.pos))
 
-	var in_range := dist_goal <= Cfg.max_kick(p.role) * 0.8
+	var in_range := dist_goal <= Cfg.max_kick(p.role) * Cfg.AI_SHOT_RANGE
 	var fair_angle := absf(p.pos.y) < absf(to_goal.x) * 1.2
 	if in_range and fair_angle and p.ai_hold_time > 0.35:
 		p.facing = to_goal.normalized()

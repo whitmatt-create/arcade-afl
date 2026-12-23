@@ -71,7 +71,7 @@ func _prompts(font: Font, vp: Vector2) -> void:
 		elif p == m.fk_player:
 			var left := m.shot_clock_left()
 			if left >= 0.0:
-				lines.append(tag + "Kick, handball or step sideways to play on  (%.1f s)" % left)
+				lines.append(tag + "Aim with the stick, then kick or handball - step sideways to play on  (%.1f s)" % left)
 			else:
 				lines.append(tag + "Running back to take the kick...")
 		elif p == m.fk_man:

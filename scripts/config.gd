@@ -35,7 +35,7 @@ const ACCEL := 30.0                  # how quickly players reach running speed
 const PLAYER_RADIUS := 0.6
 
 # --- Disposals ---
-const SHORT_KICK_TAP_MS := 100       # X released within this is a short kick
+const SHORT_KICK_TAP_MS := 180       # X released within this is a short kick
 const SHORT_KICK_MAX := 20.0
 const HANDBALL_MAX := 10.0
 const LONG_KICK_MIN := 20.0
@@ -67,7 +67,7 @@ const LURCH_SPEED_MAX := 10.0
 const HIT_TARGET_RANGE := 3.5        # how far away a target can be picked
 const HIT_CONTACT := 1.4             # distance at which a lurch connects (players keep 1.2 m apart)
 const DOWN_SECONDS := 1.5
-const TACKLE_HOLD_SECONDS := 2.0     # time to handball when tackled
+const TACKLE_HOLD_SECONDS := 1.0     # time to handball when tackled
 const BUMP_LEGAL_RANGE := 5.0        # bump legal within 5 m of the ball
 
 # --- Contests ---
@@ -83,9 +83,17 @@ const SPECCIE_OPPONENT_FALL := 0.5
 const SPECCIE_MARKER_FALL := 0.3
 const AI_GOOD_TIMING := 0.8          # AI releases in the window 80% of the time
 const AI_REACTION := 0.25
+# How long a tackled AI takes to find a handball. Beyond the hold time it is caught.
+const AI_HANDBALL_REACT_MIN := 0.15
+const AI_HANDBALL_REACT_MAX := 1.25
+const AI_SHOT_RANGE := 0.65          # AI shoots within this share of its max kick, else looks for a pass
+const AI_SET_SHOT_DELAY := 0.8       # AI lines up a set shot within 50 m
+const AI_QUICK_KICK_DELAY := 0.3     # and moves the ball on quickly elsewhere
 
 # --- Marks and free kicks ---
-const RUN_BACK := 10.0
+const RUN_BACK := 10.0               # set shots: marks and frees within 50 m of goal
+const RUN_BACK_QUICK := 3.0          # everywhere else, to keep play moving
+const MARK_AIM_DEGREES := 60.0       # stick within this of straight ahead aims; wider steps off the mark
 const PENALTY_DISTANCE := 15.0
 const PLAY_ON_SIDEWAYS := 1.0        # moving off the line this far calls play on
 const SHOT_CLOCK_WARN := 3.0
