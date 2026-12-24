@@ -84,6 +84,22 @@ p2_handball={
 "deadzone": 0.50,
 "events": [Object(InputEventKey,"device":-1,"physical_keycode":4194440), Object(InputEventJoypadButton,"device":1,"button_index":3,"pressed":true)]
 }
+p1_bump={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":76), Object(InputEventJoypadButton,"device":0,"button_index":2,"pressed":true)]
+}
+p1_tackle={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":85), Object(InputEventJoypadButton,"device":0,"button_index":1,"pressed":true)]
+}
+p2_bump={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194442), Object(InputEventJoypadButton,"device":1,"button_index":2,"pressed":true)]
+}
+p2_tackle={
+"deadzone": 0.50,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194443), Object(InputEventJoypadButton,"device":1,"button_index":1,"pressed":true)]
+}
 pause={
 "deadzone": 0.50,
 "events": [Object(InputEventKey,"device":-1,"physical_keycode":4194305), Object(InputEventJoypadButton,"device":-1,"button_index":6,"pressed":true)]

@@ -3,8 +3,8 @@ extends Node2D
 ## The football. Simulated on the flat field plane (pos, in metres) with a
 ## separate height (z). Drawn with a ground shadow so height reads clearly.
 
-enum State { HELD, AIR, GROUND, DEAD }
-enum Kind { NONE, KICK, HANDBALL, BOUNCE, SPILL, UMPIRE }
+enum State { HELD, AIR, GROUND, DEAD, CONTEST }
+enum Kind { NONE, KICK, HANDBALL, BOUNCE, SPILL, UMPIRE, SPOIL, TAP }
 
 var state: int = State.DEAD
 var pos := Vector2.ZERO
@@ -17,6 +17,9 @@ var last_touch: Player = null
 var last_kind: int = Kind.NONE
 var air_time := 0.0
 var landing_spot := Vector2.ZERO
+var launch_pos := Vector2.ZERO
+## Set once a contest has been decided, so the same flight can't be contested twice.
+var contest_done := false
 
 func hold(p: Player) -> void:
 	state = State.HELD
@@ -39,6 +42,8 @@ func launch(from: Vector2, target: Vector2, flight_time: float, by: Player, kind
 	last_kind = kind
 	air_time = 0.0
 	landing_spot = target
+	launch_pos = from
+	contest_done = false
 
 ## Knocks the ball loose along the ground.
 func spill(from: Vector2, velocity: Vector2, by: Player, kind := Kind.SPILL) -> void:
@@ -52,9 +57,20 @@ func spill(from: Vector2, velocity: Vector2, by: Player, kind := Kind.SPILL) -> 
 	last_kind = kind
 	air_time = 0.0
 	landing_spot = from + velocity * 0.8
+	launch_pos = from
+	contest_done = true
 
 func is_loose() -> bool:
-	return state == State.AIR or state == State.GROUND
+	return state == State.AIR or state == State.GROUND or state == State.CONTEST
+
+## A kicked ball that has travelled far enough can be marked or spoiled.
+func is_markable() -> bool:
+	return state == State.AIR and last_kind == Kind.KICK and not contest_done \
+		and pos.distance_to(launch_pos) >= Cfg.MARK_MIN_KICK
+
+## Umpire bounces and throw-ins are decided by a ruck contest.
+func is_ruck_ball() -> bool:
+	return state == State.AIR and last_kind == Kind.UMPIRE and not contest_done
 
 func physics_step(delta: float) -> void:
 	match state:
