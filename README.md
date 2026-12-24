@@ -26,9 +26,10 @@ For 2 players, a second controller is player 2. Without one, player 2 uses the k
 | Bump (hold for strength, release to lurch) | Square | L | Numpad 4 |
 | Tackle (hold for strength, release to lurch) | Circle | U | Numpad 5 |
 | Mark: hold as the ball comes, release on contact | X | J | Numpad 1 |
+| Aim from a mark or free kick (push wide to step off and play on) | Left stick, forward half | WASD | Arrows |
 | Speccie: hold R1 with the mark | R1 + X | Shift + J | Numpad 0 + 1 |
 | Spoil, or tap at a bounce or throw-in | Triangle | K | Numpad 2 |
-| Handball when tackled (2 s) | Triangle | K | Numpad 2 |
+| Handball when tackled (1 s) | Triangle | K | Numpad 2 |
 | Pause | Options | Esc | Esc |
 
 All bindings are in Godot's InputMap (Project > Project Settings > Input Map), so you can add or change them there.
@@ -46,7 +47,7 @@ All bindings are in Godot's InputMap (Project > Project Settings > Input Map), s
 | `scripts/hud.gd` | Scoreboard, clock, messages, off-screen arrow |
 | `tools/smoke_test.gd` | Plays a full CPU vs CPU match headless and prints counts of marks, tackles and frees |
 | `tools/contest_test.gd` | Checks the contest odds against the design doc's examples |
-| `tools/rules_test.gd` | Scripted input: tackles, frees, play on, 15 m penalties, marks |
+| `tools/rules_test.gd` | Scripted input: tackles, frees, play on, 15 m penalties, aiming and standing the mark, short kick taps, CPU handballs, marks |
 
 Run the tests from the project folder:
 
